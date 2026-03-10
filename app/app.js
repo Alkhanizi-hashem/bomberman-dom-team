@@ -1,4 +1,4 @@
-import { createApp, createLoop, createSocket, createStore, h } from '../src/mini.js';
+import { createApp, createLoop, createSocket, createStore, createRouter, h } from '../src/mini.js';
 
 const GRID_COLS = 17;
 const GRID_ROWS = 15;
@@ -96,6 +96,7 @@ const initialGame = {
 };
 
 const store = createStore({
+  route: '/',
   phase: 'menu',
   gameMode: null,
   nickname: '',
@@ -488,6 +489,9 @@ function checkWinner(game) {
     game.over = true;
     game.winner = alive[0] || null;
     store.setState({ phase: 'gameover', game });
+    if (window.router) {
+      window.router.navigate('/game-over');
+    }
   }
 }
 
@@ -550,6 +554,10 @@ function startMatch() {
   powerupCounter = 0;
   resetInputState();
   store.setState({ phase: 'playing', game });
+  
+  if (window.router) {
+    window.router.navigate('/play');
+  }
 }
 
 function resetLobby() {
@@ -589,10 +597,17 @@ function goToMenu() {
     nickname: '',
     nicknameDraft: '',
   });
+  
+  if (window.router) {
+    window.router.navigate('/');
+  }
 }
 
 function selectGameMode(mode) {
   store.setState({ gameMode: mode, phase: 'lobby' });
+  if (window.router) {
+    window.router.navigate('/lobby');
+  }
 }
 
 function joinLobby() {
@@ -615,6 +630,10 @@ function joinLobby() {
       countdownEndsAt: null,
     };
     store.setState({ phase: 'waiting', nickname, lobby });
+  }
+  
+  if (window.router) {
+    window.router.navigate('/waiting');
   }
 }
 
@@ -824,6 +843,10 @@ function startMultiplayerGame(data, isReconnect = false) {
   resetInputState();
   
   store.setState({ phase: 'playing', game });
+  
+  if (window.router) {
+    window.router.navigate('/play');
+  }
 }
 
 function updatePlayerPosition(data) {
@@ -1334,6 +1357,9 @@ function viewGameOver(state) {
 }
 
 function view(state) {
+  const route = state.route;
+  const phase = state.phase;
+  
   return h(
     'div',
     {
@@ -1345,11 +1371,11 @@ function view(state) {
         h('h1', {}, 'Bomberman DOM'),
         h('span', {}, 'Mini-framework powered arena'),
       ]),
-      state.phase === 'menu' && viewMenu(state),
-      state.phase === 'lobby' && viewLobby(state),
-      (state.phase === 'waiting' || state.phase === 'countdown') && viewWaiting(state),
-      state.phase === 'playing' && viewGame(state),
-      state.phase === 'gameover' && viewGameOver(state),
+      (route === '/' || phase === 'menu') && viewMenu(state),
+      (route === '/lobby' || phase === 'lobby') && viewLobby(state),
+      (route === '/waiting' || phase === 'waiting' || phase === 'countdown') && viewWaiting(state),
+      (route === '/play' || phase === 'playing') && viewGame(state),
+      (route === '/game-over' || phase === 'gameover') && viewGameOver(state),
     ]
   );
 }
@@ -1374,8 +1400,27 @@ const app = createApp({
   store,
 });
 
+const router = createRouter(
+  {
+    '/': 'menu',
+    '/lobby': 'lobby',
+    '/waiting': 'waiting',
+    '/play': 'playing',
+    '/game-over': 'gameover',
+  },
+  (match) => {
+    if (match.value) {
+      store.setState({ route: match.path });
+    }
+  }
+);
+
+// Make router globally accessible
+window.router = router;
+
 app.start();
 loop.start();
+router.start();
 
 // Check for existing session and attempt reconnection
 const storedPlayerId = sessionStorage.getItem('bomberman_playerId');
