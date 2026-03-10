@@ -1,22 +1,33 @@
-# Bomberman DOM
+# Bomberman DOM - Multiplayer Edition
 
-Bomberman-style arena built with the mini-framework. No canvas, just DOM + requestAnimationFrame.
+A multiplayer Bomberman game built with DOM manipulation using the mini-framework.
 
-## Run locally
+## Features
+
+✅ **Multiplayer Online**: 2-4 players can join and battle  
+✅ **Real-time Synchronization**: Player movements and bombs synced via WebSocket  
+✅ **Chat System**: Communicate with other players during the game  
+✅ **60 FPS Performance**: Optimized game loop with `requestAnimationFrame`  
+✅ **Custom Framework**: Built using the mini-framework (no Canvas, no Web-GL)
+
+## Run the Game
 
 From the project root:
 
 ```bash
-# Optional chat server
 node server/server.js
-
-# Static file server for the client
-python3 -m http.server 8080
 ```
 
-Open `http://localhost:8080` in a browser.
+Open `http://localhost:8081` in your browser.
 
-The chat connects to `ws://localhost:8081` by default.
+**For multiplayer testing**: Open multiple browser tabs to simulate multiple players.
+
+## Controls
+
+- **Player 1**: Arrow keys to move, Space to drop bomb
+- **Player 2**: WASD to move, E to drop bomb  
+- **Player 3**: IJKL to move, O to drop bomb
+- **Player 4**: TGFH to move, R to drop bomb
 
 ## Sprites
 

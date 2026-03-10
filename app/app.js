@@ -81,6 +81,8 @@ let bombCounter = 0;
 let flameCounter = 0;
 let powerupCounter = 0;
 let chatSocket = null;
+let gameSocket = null;
+let localPlayerId = null;
 
 const initialGame = {
   seed: null,
@@ -94,7 +96,8 @@ const initialGame = {
 };
 
 const store = createStore({
-  phase: 'lobby',
+  phase: 'menu',
+  gameMode: null,
   nickname: '',
   nicknameDraft: '',
   localPlayers: 2,
@@ -259,6 +262,21 @@ function placeBomb(game, player, now) {
   if (player.moving) return;
   const existing = findBomb(game, player.gridX, player.gridY);
   if (existing) return;
+  
+  const state = store.getState();
+  const isOnline = state.gameMode === 'online';
+  
+  // Send to server if online and this is the local player
+  if (isOnline && player.id === localPlayerId && gameSocket) {
+    gameSocket.send(JSON.stringify({
+      type: 'placeBomb',
+      x: player.gridX,
+      y: player.gridY,
+    }));
+    return; // Server will handle the bomb creation and broadcast
+  }
+  
+  // Local game: create bomb immediately
   const bomb = {
     id: `b${bombCounter++}`,
     x: player.gridX,
@@ -288,6 +306,20 @@ function updatePlayerMovement(game, player, dt, now) {
       player.y = player.targetY;
       player.moving = false;
       player.moveProgress = 0;
+      
+      const state = store.getState();
+      const isOnline = state.gameMode === 'online';
+      
+      // Send final position to server if online and this is the local player
+      if (isOnline && player.id === localPlayerId && gameSocket) {
+        gameSocket.send(JSON.stringify({
+          type: 'playerMove',
+          x: player.x,
+          y: player.y,
+          gridX: player.gridX,
+          gridY: player.gridY,
+        }));
+      }
     } else {
       const progress = player.moveProgress;
       player.x = player.startX + (player.targetX - player.startX) * progress;
@@ -532,19 +564,352 @@ function resetLobby() {
   store.setState({ phase: 'lobby', lobby });
 }
 
-function joinLobby() {
-  const state = store.getState();
-  const nickname = state.nicknameDraft.trim() || 'Player 1';
+function goToMenu() {
+  if (gameSocket) {
+    gameSocket.close();
+    gameSocket = null;
+  }
+  // Clear session storage when intentionally leaving
+  sessionStorage.removeItem('bomberman_playerId');
+  sessionStorage.removeItem('bomberman_nickname');
+  localPlayerId = null;
+  
   const lobby = {
-    ...state.lobby,
-    joined: 1,
-    target: state.localPlayers,
-    names: [nickname],
-    joinDeadline: state.now + JOIN_WAIT_MS,
+    joined: 0,
+    target: 2,
+    max: MAX_PLAYERS,
+    names: [],
+    joinDeadline: null,
     countdownEndsAt: null,
   };
-  store.setState({ phase: 'waiting', nickname, lobby });
-  connectChat();
+  store.setState({ 
+    phase: 'menu', 
+    gameMode: null,
+    lobby,
+    nickname: '',
+    nicknameDraft: '',
+  });
+}
+
+function selectGameMode(mode) {
+  store.setState({ gameMode: mode, phase: 'lobby' });
+}
+
+function joinLobby() {
+  const state = store.getState();
+  
+  if (state.gameMode === 'online') {
+    // Online multiplayer
+    const nickname = state.nicknameDraft.trim() || 'Player 1';
+    store.setState({ phase: 'waiting', nickname });
+    connectToServer(nickname);
+  } else {
+    // Local multiplayer
+    const nickname = state.nicknameDraft.trim() || 'Player 1';
+    const lobby = {
+      ...state.lobby,
+      joined: 1,
+      target: state.localPlayers,
+      names: [nickname],
+      joinDeadline: state.now + JOIN_WAIT_MS,
+      countdownEndsAt: null,
+    };
+    store.setState({ phase: 'waiting', nickname, lobby });
+  }
+}
+
+function connectToServer(nickname) {
+  if (gameSocket) return;
+  const host = window.location.hostname || 'localhost';
+  const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
+  const url = `${protocol}://${host}:8081`;
+  
+  // Check if we have a stored player ID (for reconnection)
+  const storedPlayerId = sessionStorage.getItem('bomberman_playerId');
+  const storedNickname = sessionStorage.getItem('bomberman_nickname');
+  
+  gameSocket = createSocket(url, {
+    open: () => {
+      console.log('Connected to game server');
+      
+      // Try to reconnect if we have a stored ID
+      if (storedPlayerId && storedNickname) {
+        console.log('Attempting to reconnect...');
+        gameSocket.send(JSON.stringify({ 
+          type: 'playerReconnect', 
+          playerId: storedPlayerId,
+          name: storedNickname 
+        }));
+      } else {
+        // New connection
+        gameSocket.send(JSON.stringify({ type: 'playerJoin', name: nickname }));
+      }
+    },
+    message: (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        handleServerMessage(data);
+      } catch (err) {
+        console.error('Message parse error:', err);
+      }
+    },
+    close: () => {
+      console.log('Disconnected from server');
+      gameSocket = null;
+    },
+    error: (err) => {
+      console.error('WebSocket error:', err);
+    },
+  });
+}
+
+function handleServerMessage(data) {
+  const state = store.getState();
+  
+  switch (data.type) {
+    case 'lobbyJoined':
+      localPlayerId = data.playerId;
+      sessionStorage.setItem('bomberman_playerId', localPlayerId);
+      sessionStorage.setItem('bomberman_nickname', store.getState().nickname);
+      updateLobbyFromServer(data.lobby);
+      break;
+    
+    case 'gameReconnected':
+      localPlayerId = data.playerId;
+      appendMessage({ type: 'system', text: 'Reconnected to game!' });
+      startMultiplayerGame(data, true);
+      break;
+    
+    case 'playerJoined':
+      updateLobbyFromServer(data.lobby);
+      appendMessage({ type: 'system', text: `${data.player.nickname} joined` });
+      break;
+    
+    case 'playerReconnected':
+      appendMessage({ type: 'system', text: `${data.nickname} reconnected` });
+      break;
+    
+    case 'playerLeft':
+      updateLobbyFromServer(data.lobby);
+      break;
+    
+    case 'lobbyTimer':
+      const lobby = state.lobby;
+      lobby.joinDeadline = data.joinDeadline;
+      store.setState({ lobby });
+      break;
+    
+    case 'countdown':
+      store.setState({ 
+        phase: 'countdown',
+        lobby: { ...state.lobby, countdownEndsAt: data.countdownStart }
+      });
+      break;
+    
+    case 'gameStart':
+      startMultiplayerGame(data);
+      break;
+    
+    case 'playerMoved':
+      updatePlayerPosition(data);
+      break;
+    
+    case 'bombPlaced':
+      addBombFromServer(data.bomb);
+      break;
+    
+    case 'bombExploded':
+      handleBombExplosion(data);
+      break;
+    
+    case 'chat':
+      appendMessage({ type: 'chat', name: data.name, text: data.text });
+      break;
+    
+    case 'playerDisconnected':
+      appendMessage({ type: 'system', text: `${data.nickname} disconnected` });
+      break;
+    
+    case 'playerTimedOut':
+      appendMessage({ type: 'system', text: 'A player timed out' });
+      break;
+    
+    case 'error':
+      console.error('Server error:', data.message);
+      if (data.message === 'No active session found') {
+        // Clear stored session and show menu
+        sessionStorage.removeItem('bomberman_playerId');
+        sessionStorage.removeItem('bomberman_nickname');
+        goToMenu();
+      }
+      break;
+  }
+}
+
+function updateLobbyFromServer(lobbyData) {
+  const state = store.getState();
+  store.setState({
+    lobby: {
+      ...state.lobby,
+      joined: lobbyData.players.length,
+      names: lobbyData.players.map(p => p.nickname),
+      joinDeadline: lobbyData.joinDeadline || state.lobby.joinDeadline,
+      countdownEndsAt: lobbyData.countdownStart || state.lobby.countdownEndsAt,
+    }
+  });
+}
+
+function startMultiplayerGame(data, isReconnect = false) {
+  const seed = data.seed;
+  rng = createRng(seed);
+  
+  const game = store.getState().game;
+  game.seed = seed;
+  
+  // Use grid from server
+  game.grid = data.grid || generateGrid(data.players.length);
+  
+  game.players = data.players.map((serverPlayer, index) => {
+    return {
+      id: serverPlayer.id,
+      name: serverPlayer.nickname,
+      color: PLAYER_COLORS[index],
+      gridX: serverPlayer.gridX,
+      gridY: serverPlayer.gridY,
+      x: serverPlayer.x,
+      y: serverPlayer.y,
+      startX: serverPlayer.x,
+      startY: serverPlayer.y,
+      targetX: serverPlayer.x,
+      targetY: serverPlayer.y,
+      moving: false,
+      moveProgress: 0,
+      moveDuration: 0,
+      speed: serverPlayer.speed,
+      bombsMax: serverPlayer.bombsMax,
+      bombsActive: 0,
+      flameRange: serverPlayer.flameRange,
+      lives: serverPlayer.lives,
+      alive: serverPlayer.alive,
+      invulnerableUntil: 0,
+      controlIndex: serverPlayer.id === localPlayerId ? 0 : -1,
+    };
+  });
+  
+  // Restore powerups and bombs if reconnecting
+  if (isReconnect) {
+    game.powerups = data.powerups || [];
+    game.bombs = (data.bombs || []).map(bombData => ({
+      id: bombData.id,
+      x: bombData.x,
+      y: bombData.y,
+      ownerId: bombData.ownerId,
+      range: bombData.range,
+      placedAt: bombData.placedAt,
+      explodeAt: bombData.placedAt + BOMB_TIMER_MS,
+      passIds: [bombData.ownerId],
+    }));
+  } else {
+    game.bombs = [];
+    game.powerups = [];
+  }
+  
+  game.flames = [];
+  game.winner = null;
+  game.over = false;
+  
+  bombCounter = 0;
+  flameCounter = 0;
+  powerupCounter = 0;
+  resetInputState();
+  
+  store.setState({ phase: 'playing', game });
+}
+
+function updatePlayerPosition(data) {
+  const game = store.getState().game;
+  const player = game.players.find(p => p.id === data.playerId);
+  if (player && player.id !== localPlayerId) {
+    player.x = data.x;
+    player.y = data.y;
+    player.gridX = data.gridX;
+    player.gridY = data.gridY;
+    store.setState({ game });
+  }
+}
+
+function addBombFromServer(bombData) {
+  const game = store.getState().game;
+  const bomb = {
+    id: bombData.id,
+    x: bombData.x,
+    y: bombData.y,
+    ownerId: bombData.ownerId,
+    range: bombData.range,
+    placedAt: bombData.placedAt,
+    explodeAt: bombData.placedAt + BOMB_TIMER_MS,
+    passIds: [bombData.ownerId],
+  };
+  game.bombs.push(bomb);
+  store.setState({ game });
+}
+
+function handleBombExplosion(data) {
+  const game = store.getState().game;
+  game.bombs = game.bombs.filter(b => b.id !== data.bombId);
+  
+  // Apply block destruction from server
+  if (data.destroyedBlocks) {
+    data.destroyedBlocks.forEach(block => {
+      if (isInside(block.x, block.y)) {
+        game.grid[block.y][block.x] = 'floor';
+      }
+    });
+  }
+  
+  // Add power-ups from server
+  if (data.newPowerups) {
+    data.newPowerups.forEach(powerup => {
+      game.powerups.push(powerup);
+    });
+  }
+  
+  // Create flames for visual effect
+  const now = store.getState().now;
+  const centerFlame = {
+    id: `f${flameCounter++}`,
+    x: data.x,
+    y: data.y,
+    createdAt: now,
+    expiresAt: now + FLAME_DURATION_MS,
+  };
+  game.flames.push(centerFlame);
+  
+  // Add directional flames
+  [DIRS.up, DIRS.down, DIRS.left, DIRS.right].forEach(dir => {
+    for (let i = 1; i <= data.range; i++) {
+      const fx = data.x + dir.x * i;
+      const fy = data.y + dir.y * i;
+      if (!isInside(fx, fy)) break;
+      const cell = game.grid[fy][fx];
+      if (cell === 'wall') break;
+      
+      const flame = {
+        id: `f${flameCounter++}`,
+        x: fx,
+        y: fy,
+        createdAt: now,
+        expiresAt: now + FLAME_DURATION_MS,
+      };
+      game.flames.push(flame);
+      
+      if (cell === 'block') {
+        break;
+      }
+    }
+  });
+  
+  store.setState({ game });
 }
 
 function addLocalPlayer() {
@@ -584,75 +949,26 @@ function appendMessage(message) {
   store.setState({ chat });
 }
 
-function connectChat() {
-  if (chatSocket) return;
-  const host = window.location.hostname || 'localhost';
-  const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
-  const url = `${protocol}://${host}:8081`;
-  chatSocket = createSocket(url, {
-    open: () => {
-      const chat = store.getState().chat;
-      chat.connected = true;
-      chat.status = 'connected';
-      store.setState({ chat });
-      const name = store.getState().nickname || 'Player 1';
-      chatSocket.send(JSON.stringify({ type: 'join', name }));
-    },
-    close: () => {
-      const chat = store.getState().chat;
-      chat.connected = false;
-      chat.status = 'offline';
-      store.setState({ chat });
-      chatSocket = null;
-    },
-    error: () => {
-      const chat = store.getState().chat;
-      chat.connected = false;
-      chat.status = 'offline';
-      store.setState({ chat });
-      chatSocket = null;
-    },
-    message: (event) => {
-      try {
-        const payload = JSON.parse(event.data);
-        if (payload.type === 'chat') {
-          appendMessage({
-            id: `m${Date.now()}${Math.random()}`,
-            name: payload.name,
-            text: payload.text,
-          });
-          return;
-        }
-        if (payload.type === 'system') {
-          appendMessage({
-            id: `s${Date.now()}${Math.random()}`,
-            name: 'system',
-            text: payload.text,
-          });
-          return;
-        }
-      } catch (err) {
-        appendMessage({
-          id: `m${Date.now()}${Math.random()}`,
-          name: 'server',
-          text: event.data,
-        });
-      }
-    },
-  });
-}
-
 function sendChat() {
   const state = store.getState();
   const text = state.chatDraft.trim();
   if (!text) return;
-  const name = state.nickname || 'Player 1';
-  appendMessage({ id: `l${Date.now()}${Math.random()}`, name, text });
-  if (chatSocket) {
-    chatSocket.send(JSON.stringify({ type: 'chat', name, text }));
+  if (gameSocket) {
+    gameSocket.send(JSON.stringify({ type: 'chat', text }));
   }
   store.setState({ chatDraft: '' });
 }
+
+function connectChat() {
+  // Chat is now handled by the game socket, so this is a no-op
+  // The chat messages come through the gameSocket connection
+  const chat = store.getState().chat;
+  chat.connected = true;
+  chat.status = 'connected';
+  store.setState({ chat });
+}
+  store.setState({ chatDraft: '' });
+
 
 function handleKey(event, isDown) {
   const target = event.target;
@@ -691,10 +1007,48 @@ const windowHandlers = {
   keyup: (event) => handleKey(event, false),
 };
 
+function viewMenu(state) {
+  return h('div', { class: 'screen menu-screen' }, [
+    h('div', { class: 'menu-header' }, [
+      h('h2', {}, 'Choose Game Mode'),
+      h('p', {}, 'Select how you want to play Bomberman'),
+    ]),
+    h('div', { class: 'menu-options' }, [
+      h('div', { class: 'game-mode-card' }, [
+        h('div', { class: 'card-icon' }, '🎮'),
+        h('h3', {}, 'Local Multiplayer'),
+        h('p', {}, 'Play with friends on the same computer. Up to 4 players can share the keyboard.'),
+        h('ul', {}, [
+          h('li', {}, '2-4 players on one device'),
+          h('li', {}, 'Shared keyboard controls'),
+          h('li', {}, 'Instant start'),
+        ]),
+        h('button', { on: { click: () => selectGameMode('local') } }, 'Play Local'),
+      ]),
+      h('div', { class: 'game-mode-card' }, [
+        h('div', { class: 'card-icon' }, '🌐'),
+        h('h3', {}, 'Online Multiplayer'),
+        h('p', {}, 'Battle with players online. Join a lobby and wait for others to connect.'),
+        h('ul', {}, [
+          h('li', {}, '2-4 players online'),
+          h('li', {}, 'Real-time synchronization'),
+          h('li', {}, 'Chat with opponents'),
+        ]),
+        h('button', { on: { click: () => selectGameMode('online') } }, 'Play Online'),
+      ]),
+    ]),
+  ]);
+}
+
 function viewLobby(state) {
+  const isOnline = state.gameMode === 'online';
+  
   return h('div', { class: 'screen' }, [
-    h('h2', {}, 'Enter the arena'),
-    h('p', {}, 'Choose a nickname and number of local players to start.'),
+    h('h2', {}, isOnline ? 'Join Online Lobby' : 'Enter the arena'),
+    h('p', {}, isOnline 
+      ? 'Enter your nickname to join the online battle.'
+      : 'Choose a nickname and number of local players to start.'
+    ),
     h('div', { class: 'controls' }, [
       h('input', {
         type: 'text',
@@ -702,14 +1056,15 @@ function viewLobby(state) {
         value: state.nicknameDraft,
         on: { input: (event) => updateNickname(event.target.value) },
       }),
-      h('input', {
+      !isOnline && h('input', {
         type: 'number',
         min: MIN_PLAYERS,
         max: MAX_PLAYERS,
         value: state.localPlayers,
         on: { input: (event) => updateLocalPlayers(event.target.value) },
       }),
-      h('button', { on: { click: joinLobby } }, 'Join game'),
+      h('button', { on: { click: joinLobby } }, isOnline ? 'Join Online' : 'Join game'),
+      h('button', { class: 'ghost', on: { click: goToMenu } }, 'Back to Menu'),
     ]),
   ]);
 }
@@ -733,11 +1088,17 @@ function renderLobbySlots(lobby) {
 
 function viewWaiting(state) {
   const lobby = state.lobby;
+  const isOnline = state.gameMode === 'online';
+  
+  // For online multiplayer, use Date.now() since server sends absolute timestamps
+  // For local multiplayer, use state.now which is relative
+  const currentTime = isOnline ? Date.now() : state.now;
+  
   const joinLeft = lobby.joinDeadline
-    ? Math.max(0, Math.ceil((lobby.joinDeadline - state.now) / 1000))
+    ? Math.max(0, Math.ceil((lobby.joinDeadline - currentTime) / 1000))
     : 0;
   const countdownLeft = lobby.countdownEndsAt
-    ? Math.max(0, Math.ceil((lobby.countdownEndsAt - state.now) / 1000))
+    ? Math.max(0, Math.ceil((lobby.countdownEndsAt - currentTime) / 1000))
     : null;
   const status = countdownLeft
     ? `Match starts in ${countdownLeft}s`
@@ -746,11 +1107,11 @@ function viewWaiting(state) {
       : 'Need at least 2 players to start';
 
   return h('div', { class: 'screen' }, [
-    h('h2', {}, 'Waiting room'),
+    h('h2', {}, isOnline ? 'Online Lobby' : 'Waiting room'),
     h('div', { class: 'badge' }, `Players ${lobby.joined}/${lobby.max}`),
     h('p', {}, status),
     renderLobbySlots(lobby),
-    h('div', { class: 'controls' }, [
+    !isOnline && h('div', { class: 'controls' }, [
       h(
         'button',
         {
@@ -758,7 +1119,7 @@ function viewWaiting(state) {
           on: { click: addLocalPlayer },
           disabled: lobby.joined >= lobby.max,
         },
-        'Add local player'
+        'Add player'
       ),
       h(
         'button',
@@ -954,6 +1315,8 @@ function viewGame(state) {
 
 function viewGameOver(state) {
   const winner = state.game.winner;
+  const isOnline = state.gameMode === 'online';
+  
   return h('div', { class: 'screen' }, [
     h('h2', {}, 'Round over'),
     h(
@@ -962,8 +1325,8 @@ function viewGameOver(state) {
       winner ? `${winner.name} wins the arena!` : 'No winners this time.'
     ),
     h('div', { class: 'controls' }, [
-      h('button', { on: { click: startMatch } }, 'Rematch'),
-      h('button', { class: 'ghost', on: { click: resetLobby } }, 'Back to lobby'),
+      !isOnline && h('button', { on: { click: startMatch } }, 'Rematch'),
+      h('button', { class: 'ghost', on: { click: goToMenu } }, 'Back to Menu'),
     ]),
     renderHud(state),
     renderGameLayout(state),
@@ -982,6 +1345,7 @@ function view(state) {
         h('h1', {}, 'Bomberman DOM'),
         h('span', {}, 'Mini-framework powered arena'),
       ]),
+      state.phase === 'menu' && viewMenu(state),
       state.phase === 'lobby' && viewLobby(state),
       (state.phase === 'waiting' || state.phase === 'countdown') && viewWaiting(state),
       state.phase === 'playing' && viewGame(state),
@@ -1012,3 +1376,25 @@ const app = createApp({
 
 app.start();
 loop.start();
+
+// Check for existing session and attempt reconnection
+const storedPlayerId = sessionStorage.getItem('bomberman_playerId');
+const storedNickname = sessionStorage.getItem('bomberman_nickname');
+
+if (storedPlayerId && storedNickname) {
+  console.log('Found existing session, attempting to reconnect...');
+  store.setState({ 
+    phase: 'waiting', 
+    gameMode: 'online',
+    nickname: storedNickname,
+    lobby: {
+      joined: 1,
+      target: 2,
+      max: MAX_PLAYERS,
+      names: [storedNickname],
+      joinDeadline: null,
+      countdownEndsAt: null,
+    }
+  });
+  connectToServer(storedNickname);
+}
