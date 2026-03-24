@@ -21,6 +21,7 @@ const JOIN_WAIT_MS = 20000;
 const COUNTDOWN_MS = 10000;
 
 const PLAYER_COLORS = ['red', 'blue', 'green', 'yellow'];
+const KNOWN_ROUTES = new Set(['/', '/lobby', '/waiting', '/play', '/game-over']);
 const PLAYER_SPAWNS = [
   { x: 1, y: 1 },
   { x: GRID_COLS - 2, y: GRID_ROWS - 2 },
@@ -1356,9 +1357,71 @@ function viewGameOver(state) {
   ]);
 }
 
+function viewNotFound(state) {
+  return h('div', { class: 'screen error-screen' }, [
+    h('div', { class: 'error-code' }, '404'),
+    h('h2', {}, 'Arena not found'),
+    h(
+      'p',
+      {},
+      `The route ${state.route || '/'} does not exist in Bomberman DOM.`
+    ),
+    h('div', { class: 'banner error-banner' }, [
+      h('strong', {}, 'What to do next'),
+      h('span', {}, 'Head back to the menu and launch a local or online match.'),
+    ]),
+    h('div', { class: 'controls' }, [
+      h(
+        'a',
+        {
+          href: '/',
+          class: 'button-link',
+        },
+        'Back to Menu'
+      ),
+      h(
+        'a',
+        {
+          href: '/lobby',
+          class: 'button-link secondary',
+        },
+        'Open Lobby'
+      ),
+    ]),
+  ]);
+}
+
 function view(state) {
   const route = state.route;
   const phase = state.phase;
+  const hasKnownRoute = KNOWN_ROUTES.has(route);
+  let screen = null;
+
+  if (!hasKnownRoute) {
+    screen = viewNotFound(state);
+  } else if (route === '/') {
+    screen = viewMenu(state);
+  } else if (route === '/lobby') {
+    screen = viewLobby(state);
+  } else if (route === '/waiting') {
+    screen = viewWaiting(state);
+  } else if (route === '/play') {
+    screen = viewGame(state);
+  } else if (route === '/game-over') {
+    screen = viewGameOver(state);
+  } else if (phase === 'menu') {
+    screen = viewMenu(state);
+  } else if (phase === 'lobby') {
+    screen = viewLobby(state);
+  } else if (phase === 'waiting' || phase === 'countdown') {
+    screen = viewWaiting(state);
+  } else if (phase === 'playing') {
+    screen = viewGame(state);
+  } else if (phase === 'gameover') {
+    screen = viewGameOver(state);
+  } else {
+    screen = viewMenu(state);
+  }
   
   return h(
     'div',
@@ -1371,11 +1434,7 @@ function view(state) {
         h('h1', {}, 'Bomberman DOM'),
         h('span', {}, 'Mini-framework powered arena'),
       ]),
-      (route === '/' || phase === 'menu') && viewMenu(state),
-      (route === '/lobby' || phase === 'lobby') && viewLobby(state),
-      (route === '/waiting' || phase === 'waiting' || phase === 'countdown') && viewWaiting(state),
-      (route === '/play' || phase === 'playing') && viewGame(state),
-      (route === '/game-over' || phase === 'gameover') && viewGameOver(state),
+      screen,
     ]
   );
 }
@@ -1409,9 +1468,7 @@ const router = createRouter(
     '/game-over': 'gameover',
   },
   (match) => {
-    if (match.value) {
-      store.setState({ route: match.path });
-    }
+    store.setState({ route: match.path });
   }
 );
 
