@@ -334,13 +334,19 @@ function updatePlayerMovement(game, player, dt, now) {
   const nextX = player.gridX + dir.x;
   const nextY = player.gridY + dir.y;
   if (isCellBlocked(game, nextX, nextY, player.id)) return;
+  beginPlayerMove(player, player.gridX, player.gridY, nextX, nextY);
+}
+
+function beginPlayerMove(player, startX, startY, targetX, targetY) {
   player.moving = true;
-  player.startX = player.gridX;
-  player.startY = player.gridY;
-  player.targetX = nextX;
-  player.targetY = nextY;
+  player.startX = startX;
+  player.startY = startY;
+  player.targetX = targetX;
+  player.targetY = targetY;
   player.moveProgress = 0;
   player.moveDuration = 1 / player.speed;
+  player.x = startX;
+  player.y = startY;
 }
 
 function spawnPowerup(game, x, y) {
@@ -854,10 +860,27 @@ function updatePlayerPosition(data) {
   const game = store.getState().game;
   const player = game.players.find(p => p.id === data.playerId);
   if (player && player.id !== localPlayerId) {
-    player.x = data.x;
-    player.y = data.y;
-    player.gridX = data.gridX;
-    player.gridY = data.gridY;
+    const targetX = data.gridX ?? data.x;
+    const targetY = data.gridY ?? data.y;
+    const isSameTile = player.gridX === targetX && player.gridY === targetY;
+
+    if (isSameTile) {
+      player.x = data.x;
+      player.y = data.y;
+      player.gridX = targetX;
+      player.gridY = targetY;
+      player.startX = data.x;
+      player.startY = data.y;
+      player.targetX = targetX;
+      player.targetY = targetY;
+      player.moving = false;
+      player.moveProgress = 0;
+      player.moveDuration = 0;
+      store.setState({ game });
+      return;
+    }
+
+    beginPlayerMove(player, player.x, player.y, targetX, targetY);
     store.setState({ game });
   }
 }
