@@ -15,6 +15,8 @@ const gameState = {
     players: [],
     joinDeadline: null,
     countdownStart: null,
+    joinTimeout: null,
+    countdownTimeout: null,
   },
   game: {
     seed: null,
@@ -26,6 +28,62 @@ const gameState = {
     startedAt: null,
   },
 };
+
+function resetGameState() {
+  gameState.phase = 'lobby';
+  gameState.lobby.players = [];
+  gameState.lobby.joinDeadline = null;
+  gameState.lobby.countdownStart = null;
+
+  if (gameState.lobby.joinTimeout) {
+    clearTimeout(gameState.lobby.joinTimeout);
+    gameState.lobby.joinTimeout = null;
+  }
+  if (gameState.lobby.countdownTimeout) {
+    clearTimeout(gameState.lobby.countdownTimeout);
+    gameState.lobby.countdownTimeout = null;
+  }
+
+  gameState.game.seed = null;
+  gameState.game.grid = [];
+  gameState.game.players = [];
+  gameState.game.bombs = [];
+  gameState.game.flames = [];
+  gameState.game.powerups = [];
+  gameState.game.startedAt = null;
+
+  disconnectedPlayers.clear();
+}
+
+function broadcastLobbyState(extra = {}) {
+  broadcast({
+    type: 'lobbyState',
+    lobby: {
+      players: gameState.lobby.players.map((p) => ({ id: p.id, nickname: p.nickname })),
+      joinDeadline: gameState.lobby.joinDeadline,
+      countdownStart: gameState.lobby.countdownStart,
+    },
+    ...extra,
+  });
+}
+
+function cancelLobbyTimers(reason = '') {
+  if (gameState.lobby.joinTimeout) {
+    clearTimeout(gameState.lobby.joinTimeout);
+    gameState.lobby.joinTimeout = null;
+  }
+  if (gameState.lobby.countdownTimeout) {
+    clearTimeout(gameState.lobby.countdownTimeout);
+    gameState.lobby.countdownTimeout = null;
+  }
+  gameState.lobby.joinDeadline = null;
+  gameState.lobby.countdownStart = null;
+
+  // Keep existing clients in sync.
+  broadcast({ type: 'lobbyTimer', joinDeadline: null });
+  broadcast({ type: 'countdown', countdownStart: null, reason });
+  broadcastLobbyState();
+}
 
 const GRID_COLS = 17;
 const GRID_ROWS = 15;
@@ -259,9 +317,30 @@ function handleMessage(socket, raw) {
     case 'placeBomb':
       handlePlaceBomb(socket, payload);
       break;
+    case 'gameOver':
+      handleGameOver(socket, payload);
+      break;
     default:
       break;
   }
+}
+
+function handleGameOver(socket, payload) {
+  if (gameState.phase !== 'playing') return;
+
+  const clientData = clients.get(socket);
+  if (!clientData) return;
+
+  // Trust-minimal reset: we just need the server to return to lobby so new games can start.
+  // Clients already show game-over locally.
+  console.log(`Game over requested by ${clientData.nickname}`);
+
+  broadcast({
+    type: 'gameEnded',
+    winnerId: payload?.winnerId || null,
+  });
+
+  resetGameState();
 }
 
 function handlePlayerReconnect(socket, payload) {
@@ -401,6 +480,8 @@ function handlePlayerJoin(socket, payload) {
     player: { id: playerId, nickname },
     lobby: {
       players: gameState.lobby.players.map(p => ({ id: p.id, nickname: p.nickname })),
+      joinDeadline: gameState.lobby.joinDeadline,
+      countdownStart: gameState.lobby.countdownStart,
     },
   }, socket);
 
@@ -412,7 +493,10 @@ function handlePlayerJoin(socket, payload) {
       joinDeadline: gameState.lobby.joinDeadline,
     });
 
-    setTimeout(() => {
+    if (gameState.lobby.joinTimeout) {
+      clearTimeout(gameState.lobby.joinTimeout);
+    }
+    gameState.lobby.joinTimeout = setTimeout(() => {
       if (gameState.phase === 'lobby' && gameState.lobby.players.length >= MIN_PLAYERS) {
         startCountdown();
       }
@@ -420,12 +504,20 @@ function handlePlayerJoin(socket, payload) {
   }
 
   if (gameState.lobby.players.length === MAX_PLAYERS && !gameState.lobby.countdownStart) {
-    clearTimeout(gameState.lobbyTimer);
+    if (gameState.lobby.joinTimeout) {
+      clearTimeout(gameState.lobby.joinTimeout);
+      gameState.lobby.joinTimeout = null;
+    }
     startCountdown();
   }
 }
 
 function startCountdown() {
+  if (gameState.lobby.players.length < MIN_PLAYERS) {
+    cancelLobbyTimers('not-enough-players');
+    return;
+  }
+
   gameState.lobby.countdownStart = Date.now() + COUNTDOWN_MS;
   
   broadcast({
@@ -433,8 +525,11 @@ function startCountdown() {
     countdownStart: gameState.lobby.countdownStart,
   });
 
-  setTimeout(() => {
-    if (gameState.phase === 'lobby') {
+  if (gameState.lobby.countdownTimeout) {
+    clearTimeout(gameState.lobby.countdownTimeout);
+  }
+  gameState.lobby.countdownTimeout = setTimeout(() => {
+    if (gameState.phase === 'lobby' && gameState.lobby.players.length >= MIN_PLAYERS) {
       startGame();
     }
   }, COUNTDOWN_MS);
@@ -682,8 +777,14 @@ function handleDisconnect(socket) {
         playerId: clientData.id,
         lobby: {
           players: gameState.lobby.players.map(p => ({ id: p.id, nickname: p.nickname })),
+          joinDeadline: gameState.lobby.joinDeadline,
+          countdownStart: gameState.lobby.countdownStart,
         },
       });
+
+      if (gameState.lobby.players.length < MIN_PLAYERS) {
+        cancelLobbyTimers('not-enough-players');
+      }
     } else if (gameState.phase === 'playing' || gameState.phase === 'countdown') {
       // Store disconnected player data temporarily
       disconnectedPlayers.set(clientData.id, {

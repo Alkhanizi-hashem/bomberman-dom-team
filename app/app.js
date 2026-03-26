@@ -519,6 +519,21 @@ function checkWinner(game) {
     game.winner = alive[0] || null;
     store.setState({ phase: 'gameover', game });
 
+    // Online: ask the server to reset so a new match can start.
+    const state = store.getState();
+    if (state.gameMode === 'online' && gameSocket) {
+      try {
+        gameSocket.send(
+          JSON.stringify({
+            type: 'gameOver',
+            winnerId: game.winner ? game.winner.id : null,
+          })
+        );
+      } catch {
+        // ignore
+      }
+    }
+
     // If the match ended, do not allow refresh to reconnect into it.
     // Clearing these also makes refresh land back on the main menu.
     sessionStorage.removeItem('bomberman_playerId');
@@ -768,6 +783,12 @@ function handleServerMessage(data) {
     case 'playerLeft':
       updateLobbyFromServer(data.lobby);
       break;
+
+    case 'lobbyState':
+      if (data.lobby) {
+        updateLobbyFromServer(data.lobby);
+      }
+      break;
     
     case 'lobbyTimer':
       const lobby = state.lobby;
@@ -776,10 +797,17 @@ function handleServerMessage(data) {
       break;
     
     case 'countdown':
-      store.setState({ 
-        phase: 'countdown',
-        lobby: { ...state.lobby, countdownEndsAt: data.countdownStart }
-      });
+      if (data.countdownStart == null) {
+        store.setState({
+          phase: 'waiting',
+          lobby: { ...state.lobby, countdownEndsAt: null },
+        });
+      } else {
+        store.setState({
+          phase: 'countdown',
+          lobby: { ...state.lobby, countdownEndsAt: data.countdownStart },
+        });
+      }
       break;
     
     case 'gameStart':
@@ -851,8 +879,8 @@ function updateLobbyFromServer(lobbyData) {
       ...state.lobby,
       joined: lobbyData.players.length,
       names: lobbyData.players.map(p => p.nickname),
-      joinDeadline: lobbyData.joinDeadline || state.lobby.joinDeadline,
-      countdownEndsAt: lobbyData.countdownStart || state.lobby.countdownEndsAt,
+      joinDeadline: lobbyData.joinDeadline ?? state.lobby.joinDeadline,
+      countdownEndsAt: lobbyData.countdownStart ?? state.lobby.countdownEndsAt,
     }
   });
 }
