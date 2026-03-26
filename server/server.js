@@ -31,7 +31,17 @@ const GRID_COLS = 17;
 const GRID_ROWS = 15;
 const MIN_PLAYERS = 2;
 const MAX_PLAYERS = 4;
-const SPA_ROUTES = new Set(['/', '/lobby', '/waiting', '/play', '/game-over']);
+const SPA_ROUTES = new Set([
+  '/',
+  '/local/lobby',
+  '/local/waiting',
+  '/local/play',
+  '/local/game-over',
+  '/online/lobby',
+  '/online/waiting',
+  '/online/play',
+  '/online/game-over',
+]);
 const JOIN_WAIT_MS = 20000;
 const COUNTDOWN_MS = 10000;
 const BLOCK_CHANCE_BASE = 0.32;
@@ -853,7 +863,7 @@ function renderNotFoundPage(requestPath) {
       </div>
       <div class="controls">
         <a class="button" href="/">Back to Menu</a>
-        <a class="button secondary" href="/lobby">Open Lobby</a>
+        <a class="button secondary" href="/online/lobby">Open Lobby</a>
       </div>
     </main>
   </body>
@@ -873,6 +883,19 @@ const server = http.createServer((req, res) => {
   if (requestPath.length > 1 && requestPath.endsWith('/')) {
     requestPath = requestPath.slice(0, -1);
     res.writeHead(302, { Location: `${requestPath}${requestUrl.search}` });
+    res.end();
+    return;
+  }
+
+  const legacyRedirects = {
+    '/lobby': '/online/lobby',
+    '/waiting': '/online/waiting',
+    '/play': '/online/play',
+    '/game-over': '/online/game-over',
+  };
+
+  if (legacyRedirects[requestPath]) {
+    res.writeHead(302, { Location: `${legacyRedirects[requestPath]}${requestUrl.search}` });
     res.end();
     return;
   }

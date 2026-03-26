@@ -21,7 +21,17 @@ const JOIN_WAIT_MS = 20000;
 const COUNTDOWN_MS = 10000;
 
 const PLAYER_COLORS = ['red', 'blue', 'green', 'yellow'];
-const KNOWN_ROUTES = new Set(['/', '/lobby', '/waiting', '/play', '/game-over']);
+const KNOWN_ROUTES = new Set([
+  '/',
+  '/local/lobby',
+  '/local/waiting',
+  '/local/play',
+  '/local/game-over',
+  '/online/lobby',
+  '/online/waiting',
+  '/online/play',
+  '/online/game-over',
+]);
 const PLAYER_SPAWNS = [
   { x: 1, y: 1 },
   { x: GRID_COLS - 2, y: GRID_ROWS - 2 },
@@ -508,8 +518,20 @@ function checkWinner(game) {
     game.over = true;
     game.winner = alive[0] || null;
     store.setState({ phase: 'gameover', game });
+
+    // If the match ended, do not allow refresh to reconnect into it.
+    // Clearing these also makes refresh land back on the main menu.
+    sessionStorage.removeItem('bomberman_playerId');
+    sessionStorage.removeItem('bomberman_nickname');
+    localPlayerId = null;
+    if (gameSocket) {
+      gameSocket.close();
+      gameSocket = null;
+    }
+
     if (window.router) {
-      window.router.navigate('/game-over');
+      const isOnline = store.getState().gameMode === 'online';
+      window.router.navigate(isOnline ? '/online/game-over' : '/local/game-over');
     }
   }
 }
@@ -575,7 +597,7 @@ function startMatch() {
   store.setState({ phase: 'playing', game });
   
   if (window.router) {
-    window.router.navigate('/play');
+    window.router.navigate('/local/play');
   }
 }
 
@@ -625,7 +647,7 @@ function goToMenu() {
 function selectGameMode(mode) {
   store.setState({ gameMode: mode, phase: 'lobby' });
   if (window.router) {
-    window.router.navigate('/lobby');
+    window.router.navigate(mode === 'online' ? '/online/lobby' : '/local/lobby');
   }
 }
 
@@ -654,7 +676,7 @@ function joinLobby() {
   }
   
   if (window.router) {
-    window.router.navigate('/waiting');
+    window.router.navigate(state.gameMode === 'online' ? '/online/waiting' : '/local/waiting');
   }
 }
 
@@ -878,7 +900,7 @@ function startMultiplayerGame(data, isReconnect = false) {
   store.setState({ phase: 'playing', game });
   
   if (window.router) {
-    window.router.navigate('/play');
+    window.router.navigate('/online/play');
   }
 }
 
@@ -1431,7 +1453,7 @@ function viewNotFound(state) {
       h(
         'a',
         {
-          href: '/lobby',
+          href: '/online/lobby',
           class: 'button-link secondary',
         },
         'Open Lobby'
@@ -1476,11 +1498,14 @@ function view(state) {
     screen = viewNotFound(state);
   } else if (route === '/') {
     screen = viewMenu(state);
-  } else if (route === '/lobby') {
+  } else if (route === '/local/lobby' || route === '/online/lobby') {
     screen = viewLobby(state);
-  } else if (route === '/waiting') {
+  } else if (route === '/local/waiting' || route === '/online/waiting') {
     screen = viewWaiting(state);
-  } else if (route === '/play') {
+  } else if (route === '/local/play' || route === '/online/play') {
+    if (state.phase === 'gameover' || state.game.over) {
+      screen = viewGameOver(state);
+    } else {
     const gridReady =
       Array.isArray(state.game.grid) &&
       state.game.grid.length === GRID_ROWS &&
@@ -1488,7 +1513,8 @@ function view(state) {
       state.game.grid[0].length === GRID_COLS;
     const playersReady = Array.isArray(state.game.players) && state.game.players.length > 0;
     screen = gridReady && playersReady ? viewGame(state) : viewReconnecting(state);
-  } else if (route === '/game-over') {
+    }
+  } else if (route === '/local/game-over' || route === '/online/game-over') {
     screen = viewGameOver(state);
   } else if (phase === 'menu') {
     screen = viewMenu(state);
@@ -1543,13 +1569,36 @@ const app = createApp({
 const router = createRouter(
   {
     '/': 'menu',
-    '/lobby': 'lobby',
-    '/waiting': 'waiting',
-    '/play': 'playing',
-    '/game-over': 'gameover',
+    '/local/lobby': 'lobby',
+    '/local/waiting': 'waiting',
+    '/local/play': 'playing',
+    '/local/game-over': 'gameover',
+    '/online/lobby': 'lobby',
+    '/online/waiting': 'waiting',
+    '/online/play': 'playing',
+    '/online/game-over': 'gameover',
   },
   (match) => {
-    store.setState({ route: match.path });
+    const path = match.path;
+    const nextGameMode = path.startsWith('/online/')
+      ? 'online'
+      : path.startsWith('/local/')
+        ? 'local'
+        : null;
+
+    const nextPhase = match.value || (path === '/' ? 'menu' : null);
+
+    store.batch(() => {
+      store.setState({ route: path });
+      if (nextGameMode !== null) {
+        store.setState({ gameMode: nextGameMode });
+      } else if (path === '/') {
+        store.setState({ gameMode: null });
+      }
+      if (nextPhase) {
+        store.setState({ phase: nextPhase });
+      }
+    });
   }
 );
 
@@ -1568,7 +1617,7 @@ if (storedPlayerId && storedNickname) {
   console.log('Found existing session, attempting to reconnect...');
   store.batch(() => {
     store.setState({
-      route: '/waiting',
+      route: '/online/waiting',
       phase: 'waiting',
       gameMode: 'online',
       nickname: storedNickname,
@@ -1583,12 +1632,20 @@ if (storedPlayerId && storedNickname) {
     });
   });
   if (window.router) {
-    window.router.navigate('/waiting');
+    window.router.navigate('/online/waiting');
   }
   connectToServer(storedNickname);
 } else {
   const currentRoute = store.getState().route;
-  if (currentRoute === '/game-over' && window.router) {
+  const disallowRefreshRoutes = new Set([
+    '/online/waiting',
+    '/online/play',
+    '/online/game-over',
+    '/local/waiting',
+    '/local/play',
+    '/local/game-over',
+  ]);
+  if (disallowRefreshRoutes.has(currentRoute) && window.router) {
     window.router.navigate('/');
   }
 }
