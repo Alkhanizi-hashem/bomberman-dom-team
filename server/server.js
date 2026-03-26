@@ -250,27 +250,50 @@ function handleMessage(socket, raw) {
 
 function handlePlayerReconnect(socket, payload) {
   const playerId = payload.playerId;
-  
-  // Check if player was disconnected recently
+
+  let playerData = null;
   const disconnectedData = disconnectedPlayers.get(playerId);
-  if (!disconnectedData) {
+
+  if (disconnectedData) {
+    if (disconnectedData.timeout) {
+      clearTimeout(disconnectedData.timeout);
+    }
+    playerData = disconnectedData.playerData;
+    disconnectedPlayers.delete(playerId);
+  } else {
+    // A fast page refresh can open the new socket before the old socket emits
+    // its close event. In that case, treat reconnect as a socket replacement.
+    for (const [existingSocket, existingClient] of clients.entries()) {
+      if (existingClient.id !== playerId) continue;
+      playerData = existingClient;
+      clients.delete(existingSocket);
+      if (gameState.phase === 'lobby') {
+        const lobbyPlayer = gameState.lobby.players.find((player) => player.id === playerId);
+        if (lobbyPlayer) {
+          lobbyPlayer.socket = socket;
+        }
+      }
+      try {
+        if (existingSocket !== socket) {
+          existingSocket.destroy();
+        }
+      } catch (err) {
+        console.error('Socket replacement error:', err);
+      }
+      break;
+    }
+  }
+
+  if (!playerData) {
     sendToSocket(socket, { type: 'error', message: 'No active session found' });
     return;
   }
-  
-  // Clear disconnect timeout
-  if (disconnectedData.timeout) {
-    clearTimeout(disconnectedData.timeout);
-  }
-  
-  // Restore player connection
-  const playerData = disconnectedData.playerData;
+
   playerData.socket = socket;
   clients.set(socket, playerData);
-  disconnectedPlayers.delete(playerId);
-  
+
   console.log(`Player ${playerData.nickname} reconnected`);
-  
+
   // Send current game state
   if (gameState.phase === 'lobby' || gameState.phase === 'waiting') {
     sendToSocket(socket, {
