@@ -50,6 +50,12 @@ const BLOCK_CHANCE_MAX = 0.48;
 const BOMB_TIMER_MS = 2300;
 const FLAME_DURATION_MS = 600;
 
+const MAX_SPEED = 6;
+const BOMB_POWERUP_GAIN = 1;
+const FLAME_POWERUP_GAIN = 1;
+const SPEED_POWERUP_GAIN = 0.5;
+const HEART_POWERUP_GAIN = 1;
+
 const PLAYER_SPAWNS = [
   { x: 1, y: 1 },
   { x: GRID_COLS - 2, y: GRID_ROWS - 2 },
@@ -500,6 +506,37 @@ function handlePlayerMove(socket, payload) {
   player.y = payload.y;
   player.gridX = payload.gridX;
   player.gridY = payload.gridY;
+
+  // Authoritative powerup pickup
+  const powerupIndex = gameState.game.powerups.findIndex(
+    (powerup) => powerup.x === player.gridX && powerup.y === player.gridY
+  );
+
+  if (powerupIndex !== -1) {
+    const picked = gameState.game.powerups[powerupIndex];
+    gameState.game.powerups.splice(powerupIndex, 1);
+
+    if (picked.type === 'bombs') {
+      player.bombsMax += BOMB_POWERUP_GAIN;
+    } else if (picked.type === 'flames') {
+      player.flameRange += FLAME_POWERUP_GAIN;
+    } else if (picked.type === 'speed') {
+      player.speed = Math.min(MAX_SPEED, player.speed + SPEED_POWERUP_GAIN);
+    } else if (picked.type === 'heart') {
+      player.lives += HEART_POWERUP_GAIN;
+    }
+
+    broadcast({
+      type: 'powerupPicked',
+      playerId: player.id,
+      powerupId: picked.id,
+      powerupType: picked.type,
+      bombsMax: player.bombsMax,
+      flameRange: player.flameRange,
+      speed: player.speed,
+      lives: player.lives,
+    });
+  }
 
   // Broadcast to all clients
   broadcast({

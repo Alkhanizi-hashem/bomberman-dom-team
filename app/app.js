@@ -546,7 +546,9 @@ function updateGame(state, dt, now) {
   updateBombPass(game);
   updateBombs(game, now);
   updateFlames(game, now);
-  updatePowerups(game);
+  if (state.gameMode !== 'online') {
+    updatePowerups(game);
+  }
   updateFlameDamage(game, now);
   checkWinner(game);
 }
@@ -795,6 +797,28 @@ function handleServerMessage(data) {
     case 'bombExploded':
       handleBombExplosion(data);
       break;
+
+    case 'powerupPicked': {
+      const game = store.getState().game;
+      const player = game.players.find((p) => p.id === data.playerId);
+      if (player) {
+        if (typeof data.bombsMax === 'number') player.bombsMax = data.bombsMax;
+        if (typeof data.flameRange === 'number') player.flameRange = data.flameRange;
+        if (typeof data.speed === 'number') player.speed = data.speed;
+        if (typeof data.lives === 'number') player.lives = data.lives;
+      }
+
+      if (data.powerupId) {
+        game.powerups = game.powerups.filter((powerup) => powerup.id !== data.powerupId);
+      } else if (player) {
+        game.powerups = game.powerups.filter(
+          (powerup) => !(powerup.x === player.gridX && powerup.y === player.gridY)
+        );
+      }
+
+      store.setState({ game });
+      break;
+    }
     
     case 'chat':
       appendMessage({ type: 'chat', name: data.name, text: data.text });
@@ -952,6 +976,10 @@ function addBombFromServer(bombData) {
 function handleBombExplosion(data) {
   const game = store.getState().game;
   game.bombs = game.bombs.filter(b => b.id !== data.bombId);
+
+  const destroyedSet = new Set(
+    (data.destroyedBlocks || []).map((block) => `${block.x},${block.y}`)
+  );
   
   // Apply block destruction from server
   if (data.destroyedBlocks) {
@@ -998,7 +1026,10 @@ function handleBombExplosion(data) {
       };
       game.flames.push(flame);
       
-      if (cell === 'block') {
+      // In online mode the server tells us which blocks were destroyed.
+      // We already turned them into floor above, so we must still treat them
+      // as blockers for flame propagation to match local behavior.
+      if (cell === 'block' || destroyedSet.has(`${fx},${fy}`)) {
         break;
       }
     }
