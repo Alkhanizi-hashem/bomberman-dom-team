@@ -839,7 +839,21 @@ function renderNotFoundPage(requestPath) {
 
 const server = http.createServer((req, res) => {
   const requestUrl = new URL(req.url, 'http://localhost');
-  const requestPath = requestUrl.pathname;
+  let requestPath = requestUrl.pathname;
+
+  if (requestPath === '/index.html') {
+    res.writeHead(302, { Location: '/' });
+    res.end();
+    return;
+  }
+
+  if (requestPath.length > 1 && requestPath.endsWith('/')) {
+    requestPath = requestPath.slice(0, -1);
+    res.writeHead(302, { Location: `${requestPath}${requestUrl.search}` });
+    res.end();
+    return;
+  }
+
   let filePath = path.join(__dirname, '..', requestPath === '/' ? 'index.html' : requestPath);
   
   const extname = String(path.extname(filePath)).toLowerCase();

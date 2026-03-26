@@ -29,6 +29,18 @@ const PLAYER_SPAWNS = [
   { x: GRID_COLS - 2, y: 1 },
 ];
 
+function normalizeRoutePath(pathname) {
+  let path = pathname || '/';
+  if (path === '/index.html') return '/';
+  if (!path.startsWith('/')) {
+    path = `/${path}`;
+  }
+  if (path.length > 1 && path.endsWith('/')) {
+    path = path.slice(0, -1);
+  }
+  return path;
+}
+
 const DIRS = {
   up: { x: 0, y: -1 },
   down: { x: 0, y: 1 },
@@ -97,7 +109,7 @@ const initialGame = {
 };
 
 const store = createStore({
-  route: '/',
+  route: normalizeRoutePath(window.location.pathname),
   phase: 'menu',
   gameMode: null,
   nickname: '',
@@ -623,6 +635,8 @@ function joinLobby() {
   if (state.gameMode === 'online') {
     // Online multiplayer
     const nickname = state.nicknameDraft.trim() || 'Player 1';
+    // Persist nickname early so refresh can reconnect.
+    sessionStorage.setItem('bomberman_nickname', nickname);
     store.setState({ phase: 'waiting', nickname });
     connectToServer(nickname);
   } else {
@@ -696,7 +710,19 @@ function handleServerMessage(data) {
     case 'lobbyJoined':
       localPlayerId = data.playerId;
       sessionStorage.setItem('bomberman_playerId', localPlayerId);
-      sessionStorage.setItem('bomberman_nickname', store.getState().nickname);
+      // Never store an empty nickname; reconnect requires it.
+      {
+        const existingNickname = sessionStorage.getItem('bomberman_nickname');
+        const safeNickname =
+          state.nickname ||
+          state.nicknameDraft?.trim() ||
+          existingNickname ||
+          'Player 1';
+        sessionStorage.setItem('bomberman_nickname', safeNickname);
+        if (!state.nickname) {
+          store.setState({ nickname: safeNickname });
+        }
+      }
       updateLobbyFromServer(data.lobby);
       break;
     
@@ -1185,7 +1211,7 @@ function renderGrid(game) {
   const cells = [];
   for (let y = 0; y < GRID_ROWS; y += 1) {
     for (let x = 0; x < GRID_COLS; x += 1) {
-      const type = game.grid[y][x];
+      const type = (game.grid[y] && game.grid[y][x]) || 'floor';
       cells.push(
         h('div', {
           class: `cell ${type}`,
@@ -1414,6 +1440,32 @@ function viewNotFound(state) {
   ]);
 }
 
+function viewReconnecting(state) {
+  const hasSession =
+    Boolean(sessionStorage.getItem('bomberman_playerId')) &&
+    Boolean(sessionStorage.getItem('bomberman_nickname'));
+  return h('div', { class: 'screen' }, [
+    h('h2', {}, hasSession ? 'Reconnecting…' : 'Match not ready'),
+    h(
+      'p',
+      {},
+      hasSession
+        ? 'Restoring the match state. This should only take a moment.'
+        : 'There is no active match to restore. Head back to the menu to start one.'
+    ),
+    h('div', { class: 'controls' }, [
+      h(
+        'a',
+        {
+          href: '/',
+          class: 'button-link',
+        },
+        'Back to Menu'
+      ),
+    ]),
+  ]);
+}
+
 function view(state) {
   const route = state.route;
   const phase = state.phase;
@@ -1429,7 +1481,13 @@ function view(state) {
   } else if (route === '/waiting') {
     screen = viewWaiting(state);
   } else if (route === '/play') {
-    screen = viewGame(state);
+    const gridReady =
+      Array.isArray(state.game.grid) &&
+      state.game.grid.length === GRID_ROWS &&
+      Array.isArray(state.game.grid[0]) &&
+      state.game.grid[0].length === GRID_COLS;
+    const playersReady = Array.isArray(state.game.players) && state.game.players.length > 0;
+    screen = gridReady && playersReady ? viewGame(state) : viewReconnecting(state);
   } else if (route === '/game-over') {
     screen = viewGameOver(state);
   } else if (phase === 'menu') {
@@ -1508,18 +1566,29 @@ const storedNickname = sessionStorage.getItem('bomberman_nickname');
 
 if (storedPlayerId && storedNickname) {
   console.log('Found existing session, attempting to reconnect...');
-  store.setState({ 
-    phase: 'waiting', 
-    gameMode: 'online',
-    nickname: storedNickname,
-    lobby: {
-      joined: 1,
-      target: 2,
-      max: MAX_PLAYERS,
-      names: [storedNickname],
-      joinDeadline: null,
-      countdownEndsAt: null,
-    }
+  store.batch(() => {
+    store.setState({
+      route: '/waiting',
+      phase: 'waiting',
+      gameMode: 'online',
+      nickname: storedNickname,
+      lobby: {
+        joined: 1,
+        target: 2,
+        max: MAX_PLAYERS,
+        names: [storedNickname],
+        joinDeadline: null,
+        countdownEndsAt: null,
+      },
+    });
   });
+  if (window.router) {
+    window.router.navigate('/waiting');
+  }
   connectToServer(storedNickname);
+} else {
+  const currentRoute = store.getState().route;
+  if (currentRoute === '/game-over' && window.router) {
+    window.router.navigate('/');
+  }
 }
