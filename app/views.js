@@ -282,24 +282,28 @@ function renderChat(state) {
   ]);
 }
 
-function renderKeymap() {
+function renderKeymap(state) {
+  const isOnline = state.gameMode === 'online';
   return h('div', { class: 'keymap' }, [
     h('div', {}, [
       h('strong', {}, 'Player 1'),
       h('span', {}, 'Move: Arrows | Bomb: Space'),
     ]),
-    h('div', {}, [
-      h('strong', {}, 'Player 2'),
-      h('span', {}, 'Move: WASD | Bomb: E'),
-    ]),
-    h('div', {}, [
-      h('strong', {}, 'Player 3'),
-      h('span', {}, 'Move: IJKL | Bomb: O'),
-    ]),
-    h('div', {}, [
-      h('strong', {}, 'Player 4'),
-      h('span', {}, 'Move: TGFH | Bomb: R'),
-    ]),
+    !isOnline &&
+      h('div', {}, [
+        h('strong', {}, 'Player 2'),
+        h('span', {}, 'Move: WASD | Bomb: E'),
+      ]),
+    !isOnline &&
+      h('div', {}, [
+        h('strong', {}, 'Player 3'),
+        h('span', {}, 'Move: IJKL | Bomb: O'),
+      ]),
+    !isOnline &&
+      h('div', {}, [
+        h('strong', {}, 'Player 4'),
+        h('span', {}, 'Move: TGFH | Bomb: R'),
+      ]),
   ]);
 }
 
@@ -315,7 +319,7 @@ function renderGameLayout(state) {
         },
         [renderGrid(game), renderEntities(game, state.now)]
       ),
-      renderKeymap(),
+      renderKeymap(state),
     ]),
     renderChat(state),
   ]);
