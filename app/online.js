@@ -2,7 +2,7 @@ import { createSocket } from '../src/mini.js';
 import { BOMB_TIMER_MS, DIRS, FLAME_DURATION_MS, PLAYER_COLORS } from './constants.js';
 import { store } from './store.js';
 import { runtime, nextFlameId, resetInputState, resetRuntimeCounters } from './runtime.js';
-import { appendMessage } from './chat.js';
+import { appendMessage, connectChat, disconnectChat, resetChat, syncLobbyJoinMessages } from './chat.js';
 import { beginPlayerMove, createRng, generateGrid, isInside } from './gameplay.js';
 
 export function disconnectGameSocket() {
@@ -10,6 +10,7 @@ export function disconnectGameSocket() {
     runtime.gameSocket.close();
     runtime.gameSocket = null;
   }
+  disconnectChat();
 }
 
 function finishOnlineGame(winnerId = null) {
@@ -33,6 +34,7 @@ function finishOnlineGame(winnerId = null) {
 
 export function connectToServer(nickname) {
   if (runtime.gameSocket) return;
+  resetChat();
   const host = window.location.hostname || 'localhost';
   const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
   const url = `${protocol}://${host}:8081`;
@@ -43,6 +45,7 @@ export function connectToServer(nickname) {
   runtime.gameSocket = createSocket(url, {
     open: () => {
       console.log('Connected to game server');
+      connectChat();
 
       if (storedPlayerId && storedNickname) {
         console.log('Attempting to reconnect...');
@@ -68,6 +71,7 @@ export function connectToServer(nickname) {
     close: () => {
       console.log('Disconnected from server');
       runtime.gameSocket = null;
+      disconnectChat();
     },
     error: (err) => {
       console.error('WebSocket error:', err);
@@ -92,6 +96,7 @@ function handleServerMessage(data) {
         }
       }
       updateLobbyFromServer(data.lobby);
+      syncLobbyJoinMessages(data.lobby.players, runtime.localPlayerId);
       break;
 
     case 'gameReconnected':
@@ -102,7 +107,7 @@ function handleServerMessage(data) {
 
     case 'playerJoined':
       updateLobbyFromServer(data.lobby);
-      appendMessage({ type: 'system', text: `${data.player.nickname} joined` });
+      syncLobbyJoinMessages(data.lobby.players, runtime.localPlayerId);
       break;
 
     case 'playerReconnected':
