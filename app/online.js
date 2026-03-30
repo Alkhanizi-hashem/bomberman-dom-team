@@ -12,6 +12,25 @@ export function disconnectGameSocket() {
   }
 }
 
+function finishOnlineGame(winnerId = null) {
+  const state = store.getState();
+  const game = state.game;
+
+  game.over = true;
+  game.winner = game.players.find((player) => player.id === winnerId) || null;
+
+  sessionStorage.removeItem('bomberman_playerId');
+  sessionStorage.removeItem('bomberman_nickname');
+  runtime.localPlayerId = null;
+  disconnectGameSocket();
+
+  store.setState({ phase: 'gameover', game });
+
+  if (window.router) {
+    window.router.navigate('/online/game-over');
+  }
+}
+
 export function connectToServer(nickname) {
   if (runtime.gameSocket) return;
   const host = window.location.hostname || 'localhost';
@@ -169,6 +188,10 @@ function handleServerMessage(data) {
 
     case 'playerTimedOut':
       appendMessage({ type: 'system', text: 'A player timed out' });
+      break;
+
+    case 'gameEnded':
+      finishOnlineGame(data.winnerId);
       break;
 
     case 'error':
