@@ -38,8 +38,10 @@ function encodeFrame(data) {
 function decodeFrames(buffer) {
   const messages = [];
   let offset = 0;
+  let closeRequested = false;
 
   while (offset + 2 <= buffer.length) {
+    const frameStart = offset;
     const byte1 = buffer[offset++];
     const opcode = byte1 & 0x0f;
     const byte2 = buffer[offset++];
@@ -47,11 +49,17 @@ function decodeFrames(buffer) {
     let length = byte2 & 0x7f;
 
     if (length === 126) {
-      if (offset + 2 > buffer.length) break;
+      if (offset + 2 > buffer.length) {
+        offset = frameStart;
+        break;
+      }
       length = buffer.readUInt16BE(offset);
       offset += 2;
     } else if (length === 127) {
-      if (offset + 8 > buffer.length) break;
+      if (offset + 8 > buffer.length) {
+        offset = frameStart;
+        break;
+      }
       const high = buffer.readUInt32BE(offset);
       const low = buffer.readUInt32BE(offset + 4);
       length = high * 2 ** 32 + low;
@@ -60,12 +68,18 @@ function decodeFrames(buffer) {
 
     let mask = null;
     if (masked) {
-      if (offset + 4 > buffer.length) break;
+      if (offset + 4 > buffer.length) {
+        offset = frameStart;
+        break;
+      }
       mask = buffer.slice(offset, offset + 4);
       offset += 4;
     }
 
-    if (offset + length > buffer.length) break;
+    if (offset + length > buffer.length) {
+      offset = frameStart;
+      break;
+    }
     let payload = buffer.slice(offset, offset + length);
     offset += length;
 
@@ -79,12 +93,19 @@ function decodeFrames(buffer) {
 
     if (opcode === 0x1) {
       messages.push(payload.toString('utf8'));
+    } else if (opcode === 0x9) {
+      messages.push({ type: 'ping', payload });
     } else if (opcode === 0x8) {
+      closeRequested = true;
       break;
     }
   }
 
-  return messages;
+  return {
+    closeRequested,
+    messages,
+    remaining: buffer.slice(offset),
+  };
 }
 
 function broadcast(message, excludeSocket = null) {
@@ -108,6 +129,36 @@ function sendToSocket(socket, message) {
   }
 }
 
+function sendPong(socket, payload = Buffer.alloc(0)) {
+  const length = payload.length;
+  let header = null;
+
+  if (length < 126) {
+    header = Buffer.from([0x8a, length]);
+  } else if (length < 65536) {
+    header = Buffer.from([0x8a, 126, (length >> 8) & 255, length & 255]);
+  } else {
+    header = Buffer.from([
+      0x8a,
+      127,
+      0,
+      0,
+      0,
+      0,
+      (length >> 24) & 255,
+      (length >> 16) & 255,
+      (length >> 8) & 255,
+      length & 255,
+    ]);
+  }
+
+  try {
+    socket.write(Buffer.concat([header, payload]));
+  } catch (err) {
+    console.error('Pong error:', err);
+  }
+}
+
 function attachWebSocketServer(server, { handleMessage, handleDisconnect }) {
   server.on('upgrade', (req, socket) => {
     const key = req.headers['sec-websocket-key'];
@@ -125,12 +176,35 @@ function attachWebSocketServer(server, { handleMessage, handleDisconnect }) {
     ];
     socket.write(`${headers.join('\r\n')}\r\n\r\n`);
 
-    socket.on('data', (buffer) => {
-      decodeFrames(buffer).forEach((message) => handleMessage(socket, message));
+    let pendingBuffer = Buffer.alloc(0);
+    let disconnected = false;
+
+    function disconnectOnce() {
+      if (disconnected) return;
+      disconnected = true;
+      handleDisconnect(socket);
+    }
+
+    socket.on('data', (chunk) => {
+      const incoming = Buffer.concat([pendingBuffer, chunk]);
+      const result = decodeFrames(incoming);
+      pendingBuffer = result.remaining;
+
+      result.messages.forEach((message) => {
+        if (message && message.type === 'ping') {
+          sendPong(socket, message.payload);
+          return;
+        }
+        handleMessage(socket, message);
+      });
+
+      if (result.closeRequested) {
+        socket.end();
+      }
     });
-    socket.on('close', () => handleDisconnect(socket));
-    socket.on('end', () => handleDisconnect(socket));
-    socket.on('error', () => handleDisconnect(socket));
+    socket.on('close', disconnectOnce);
+    socket.on('end', disconnectOnce);
+    socket.on('error', disconnectOnce);
   });
 }
 
