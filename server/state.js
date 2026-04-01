@@ -44,6 +44,11 @@ function resetGameState() {
   gameState.game.powerups = [];
   gameState.game.startedAt = null;
 
+  for (const disconnected of disconnectedPlayers.values()) {
+    if (disconnected?.timeout) {
+      clearTimeout(disconnected.timeout);
+    }
+  }
   disconnectedPlayers.clear();
 }
 

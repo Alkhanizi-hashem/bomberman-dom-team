@@ -332,14 +332,13 @@ function viewGame(state) {
 function viewGameOver(state) {
   const winner = state.game.winner;
   const isOnline = state.gameMode === 'online';
+  const endMessage = state.game.endMessage;
+
+  const bannerText = endMessage || (winner ? `${winner.name} wins the arena!` : 'No winners this time.');
 
   return h('div', { class: 'screen' }, [
     h('h2', {}, 'Round over'),
-    h(
-      'div',
-      { class: 'banner' },
-      winner ? `${winner.name} wins the arena!` : 'No winners this time.'
-    ),
+    h('div', { class: 'banner' }, bannerText),
     h('div', { class: 'controls' }, [
       !isOnline && h('button', { on: { click: startMatch } }, 'Rematch'),
       h('button', { class: 'ghost', on: { click: goToMenu } }, 'Back to Menu'),

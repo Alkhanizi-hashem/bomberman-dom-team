@@ -13,12 +13,15 @@ export function disconnectGameSocket() {
   disconnectChat();
 }
 
-function finishOnlineGame(winnerId = null) {
+function finishOnlineGame(winnerId = null, { reason = null, message = null, leftPlayerId = null } = {}) {
   const state = store.getState();
   const game = state.game;
 
   game.over = true;
   game.winner = game.players.find((player) => player.id === winnerId) || null;
+  game.endMessage = message || null;
+  game.endReason = reason || null;
+  game.leftPlayerId = leftPlayerId || null;
 
   sessionStorage.removeItem('bomberman_playerId');
   sessionStorage.removeItem('bomberman_nickname');
@@ -196,7 +199,11 @@ function handleServerMessage(data) {
       break;
 
     case 'gameEnded':
-      finishOnlineGame(data.winnerId);
+      finishOnlineGame(data.winnerId, {
+        reason: data.reason,
+        message: data.message,
+        leftPlayerId: data.leftPlayerId,
+      });
       break;
 
     case 'error':
@@ -243,6 +250,9 @@ export function startMultiplayerGame(data, isReconnect = false) {
   const game = store.getState().game;
   game.seed = seed;
   game.grid = data.grid || generateGrid(data.players.length);
+  game.endMessage = null;
+  game.endReason = null;
+  game.leftPlayerId = null;
   game.players = data.players.map((serverPlayer, index) => ({
     id: serverPlayer.id,
     name: serverPlayer.nickname,

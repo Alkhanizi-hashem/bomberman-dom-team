@@ -479,6 +479,7 @@ export function startMatch() {
   game.powerups = [];
   game.winner = null;
   game.over = false;
+  game.endMessage = null;
   resetRuntimeCounters();
   resetInputState();
   store.setState({ phase: 'playing', game });

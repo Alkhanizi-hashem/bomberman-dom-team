@@ -98,6 +98,20 @@ function spawnPowerup(x, y) {
 }
 
 function createGameHandlers({ broadcast, sendToSocket }) {
+  function endMatch({ winnerId = null, reason = null, message = null, leftPlayerId = null } = {}) {
+    if (gameState.phase !== 'playing') return;
+
+    broadcast({
+      type: 'gameEnded',
+      winnerId,
+      reason,
+      message,
+      leftPlayerId,
+    });
+
+    resetGameState();
+  }
+
   function broadcastLobbyState(extra = {}) {
     broadcast({
       type: 'lobbyState',
@@ -138,12 +152,7 @@ function createGameHandlers({ broadcast, sendToSocket }) {
     if (!clientData) return;
 
     console.log(`Game over requested by ${clientData.nickname}`);
-    broadcast({
-      type: 'gameEnded',
-      winnerId: payload?.winnerId || null,
-    });
-
-    resetGameState();
+    endMatch({ winnerId: payload?.winnerId || null, reason: 'completed' });
   }
 
   function handlePlayerReconnect(socket, payload) {
@@ -576,11 +585,20 @@ function createGameHandlers({ broadcast, sendToSocket }) {
         disconnectedAt: Date.now(),
         timeout: setTimeout(() => {
           disconnectedPlayers.delete(clientData.id);
+
+          if (gameState.phase === 'playing') {
+            console.log(`Player ${clientData.nickname} timed out during match; ending game`);
+            endMatch({
+              winnerId: null,
+              reason: 'player-left',
+              message: 'Game ended because a player left',
+              leftPlayerId: clientData.id,
+            });
+            return;
+          }
+
           console.log(`Player ${clientData.nickname} timed out`);
-          broadcast({
-            type: 'playerTimedOut',
-            playerId: clientData.id,
-          });
+          broadcast({ type: 'playerTimedOut', playerId: clientData.id });
         }, RECONNECT_TIMEOUT),
       });
 

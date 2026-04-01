@@ -11,6 +11,9 @@ export function createInitialGame() {
     powerups: [],
     winner: null,
     over: false,
+    endMessage: null,
+    endReason: null,
+    leftPlayerId: null,
   };
 }
 
